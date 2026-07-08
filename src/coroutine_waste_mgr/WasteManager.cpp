@@ -12,29 +12,34 @@ void WasteManager::so_define_agent()
 
 void WasteManager::so_evt_start()
 {
+    set_coroutine(so_evt_start_coro());
+}
+
+AgentCoroutine WasteManager::so_evt_start_coro()
+{
     spdlog::info("WasteManager started.");
-    
+
     so_5::send<MsgIsDsReady>(dsMbox);
-    MsgDsReady ds = async_wait<MsgDsReady>(dsMbox);
-    spdlog::info("WasteManager: datastore is ready");
+    MsgDsReady ds = co_await async_wait<MsgDsReady>(dsMbox);
+    spdlog::info("WasteManager: datastore is ready, important_thing={}", ds.important_thing);
 
     so_5::send<MsgIsToiletReady>(toiletMbox);
-    async_wait<MsgToiletReady>(toiletMbox);
+    co_await async_wait<MsgToiletReady>(toiletMbox);
     spdlog::info("WasteManager: toilet is ready");
 
     int waste_cnt = 0;
 
     while (true) {
-        async_wait_any(
-            WaitEvent<MsgPissPushed>([&](const MsgPissPushed &msg){
+        co_await async_wait_any(
+            MakeWaitEvent<MsgPissPushed>(toiletMbox, [&](const MsgPissPushed &msg){
                 spdlog::info("WasteManager recv pushed {} piss", msg.liters);
                 waste_cnt += msg.liters;
             }),
-            WaitEvent<MsgShitPushed>([&](const MsgShitPushed &msg){
+            MakeWaitEvent<MsgShitPushed>(toiletMbox, [&](const MsgShitPushed &msg){
                 spdlog::info("WasteManager recv pushed {} shit", msg.kilograms);
                 waste_cnt += msg.kilograms;
             }),
-            WaitEvent<FlushToiletResponse>([&](const FlushToiletResponse &msg){
+            MakeWaitEvent<FlushToiletResponse>(toiletMbox, [&](const FlushToiletResponse &msg){
                 spdlog::info("WasteManager recv flushed with power {}", msg.power);
                 waste_cnt = std::max(0, waste_cnt - msg.power);
                 flushing_now = false;
@@ -48,9 +53,9 @@ void WasteManager::so_evt_start()
             else {
                 spdlog::info("WasteManager too much waste ({} > 20). Flushing", waste_cnt);
                 FlushToiletRequest req;
-                req.important_thing = important_thing;
+                req.important_thing = ds.important_thing;
                 req.power = waste_cnt;
-                
+
                 so_5::send<FlushToiletRequest>(toiletMbox, std::move(req));
                 flushing_now = true;
             }
@@ -58,5 +63,5 @@ void WasteManager::so_evt_start()
         else {
             spdlog::info("WasteManager flush not needed yet ({} <= 20)", waste_cnt);
         }
-    }    
+    }
 }
